@@ -6,14 +6,21 @@
 # (upstream datahike sidecar collection: shared writer + :min-age-ms floor).
 # Knowledge is not removed: only snapshots older than the window go.
 #
+# Reads each store with the datahike, konserve and persistent-sorted-set
+# versions on the classpath of the running hive-mcp, the process that writes
+# them. The FALLBACK versions apply only when that classpath cannot be read.
+#
 # Started detached by the hive-mcp launcher. Runs at most once per day.
 #   HIVE_DATAHIKE_GC_FORCE=1  run even if it already ran today
+#   hive-datahike-gc STORE... collect only these stores (always runs)
+# Exits 1 when any store failed; the log names it on a WARNING line.
 set -u
 G="$HOME/.local/share/hive-mcp/gc-sidecar"
 LOG="$G/gc.log"
 STAMP="$G/last-run"
 KEEP_DAYS="${HIVE_DATAHIKE_GC_KEEP_DAYS:-7}"
 FLOOR_MIN="${HIVE_DATAHIKE_GC_FLOOR_MIN:-60}"
+FALLBACK=(datahike=0.8.1948 konserve=0.9.398 persistent-sorted-set=0.5.149)
 STORES=(
   "$HOME/.local/share/hive-mcp/datahike"
   "$HOME/PP/hive/hive-mcp/data/action-log/datahike"
@@ -23,32 +30,59 @@ STORES=(
 
 exec >>"$LOG" 2>&1
 exec 9>"$G/lock"
-flock -n 9 || { echo "[$(date '+%F %T')] another run holds the lock; exiting"; exit 0; }
-
-today=$(date +%F)
-if [ "${HIVE_DATAHIKE_GC_FORCE:-0}" != "1" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$today" ]; then
-  exit 0
-fi
-echo "$today" > "$STAMP"
 log() { echo "[$(date '+%F %T')] $*"; }
+flock -n 9 || { log "another run holds the lock; exiting"; exit 0; }
+
+if [ $# -gt 0 ]; then
+  STORES=("$@")
+else
+  today=$(date +%F)
+  if [ "${HIVE_DATAHIKE_GC_FORCE:-0}" != "1" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$today" ]; then
+    exit 0
+  fi
+  echo "$today" > "$STAMP"
+fi
 
 log "start: keep ${KEEP_DAYS}d, floor ${FLOOR_MIN}min"
 for i in $(seq 300); do ss -ltn | grep -q ':7910 ' && break; sleep 2; done
 ss -ltn | grep -q ':7910 ' || log "WARNING: hive-mcp not on 7910 after 10 min; continuing (floor still protects writes)"
 
-gc_one() { # <deps-dir> <store>
-  (cd "$G/$1" && nice -n 19 ionice -c3 clojure -J-Xmx4g -M -m gclive "$2" "$KEEP_DAYS" "$FLOOR_MIN") 2>&1 \
+writer_jars() { # classpath entries of the process listening on 7910
+  local pid
+  pid=$(ss -ltnp 2>/dev/null | sed -n 's/.*:7910 .*pid=\([0-9]*\).*/\1/p' | head -1)
+  [ -n "$pid" ] && tr '\0:' '\n\n' < "/proc/$pid/cmdline" 2>/dev/null
+}
+
+writer_deps() { # the :deps map that reads what the writer wrote
+  local jars pin lib v out=""
+  jars=$(writer_jars)
+  for pin in "${FALLBACK[@]}"; do
+    lib=${pin%%=*}
+    v=$(sed -n "s#.*/org/replikativ/$lib/\([^/]*\)/$lib-[^/]*\.jar\$#\1#p" <<<"$jars" | head -1)
+    [ -n "$v" ] || { v=${pin#*=}; log "WARNING: writer's $lib version not found; using $v" >&2; }
+    out+=" org.replikativ/$lib {:mvn/version \"$v\"}"
+  done
+  echo "{:deps {${out# }}}"
+}
+
+DEPS=$(writer_deps)
+log "reading with $DEPS"
+
+gc_one() { # <store>
+  (cd "$G/k398" && nice -n 19 ionice -c3 clojure -Sdeps "$DEPS" -J-Xmx4g -M -m gclive "$1" "$KEEP_DAYS" "$FLOOR_MIN") 2>&1 \
     | grep -vE 'WARN|SLF4J'
 }
 
+failed=0
 for s in "${STORES[@]}"; do
   [ -d "$s" ] || { log "skip (missing): $s"; continue; }
   log "gc $s"
-  out=$(gc_one k394 "$s")
-  if grep -q 'newer konserve version' <<<"$out"; then
-    log "store stamped by newer konserve; retrying with 0.9.398"
-    out=$(gc_one k398 "$s")
-  fi
+  out=$(gc_one "$s")
   echo "$out" | grep -E '^:cutoff|^:deleted|^:before|rror|Exception' | cut -c1-300
+  if ! grep -q '^:deleted' <<<"$out"; then
+    failed=$((failed + 1))
+    log "WARNING: gc FAILED: $s"
+  fi
 done
-log "done; $(df -h / | awk 'NR==2{print $4" free ("$5" used)"}')"
+log "done, $failed failed; $(df -h / | awk 'NR==2{print $4" free ("$5" used)"}')"
+[ "$failed" -eq 0 ]
