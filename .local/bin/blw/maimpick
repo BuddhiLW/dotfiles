@@ -13,6 +13,10 @@ dir="${MAIMPICK_DIR:-$HOME/Pictures/Screenshots}"
 mkdir -p "$dir"
 stamp="$(date '+%y%m%d-%H%M-%S')"
 
+# -o: select without OpenGL, which breaks after an NVIDIA driver upgrade until
+# the next reboot.
+select=(-s -o)
+
 notify() {
     command -v notify-send >/dev/null && notify-send -a maimpick "$@"
 }
@@ -42,7 +46,7 @@ countdown() {
 
 # capture NAME SAVE COPY MAIM-ARGS...
 capture() {
-    local name=$1 save=$2 copy=$3 file
+    local name=$1 save=$2 copy=$3 file err
     shift 3
     if [ "$save" = yes ]; then
         file="$dir/pic-$name-$stamp.png"
@@ -50,9 +54,15 @@ capture() {
         file="$(mktemp --suffix=.png)"
     fi
 
-    if ! maim -q "$@" "$file" || [ ! -s "$file" ]; then
+    if ! err=$(maim "$@" "$file" 2>&1) || [ ! -s "$file" ]; then
         rm -f "$file"
-        notify "Screenshot cancelled or failed"
+        case "$err" in
+            *cancelled*) notify "Screenshot cancelled" ;;
+            *)
+                err="${err:-maim wrote no image}"
+                printf 'maimpick: %s\n' "$err" >&2
+                notify -u critical "Screenshot failed" "$err" ;;
+        esac
         return 1
     fi
 
@@ -100,16 +110,16 @@ esac
 
 # Delayed shots are saved and copied to the clipboard.
 case "$choice" in
-    "a selected area")        capture selected yes no -s ;;
+    "a selected area")        capture selected yes no "${select[@]}" ;;
     "current window")         capture window yes no -i "$(active_window)" ;;
     "full screen")            capture full yes no ;;
-    "a selected area (copy)") capture selected no yes -s ;;
+    "a selected area (copy)") capture selected no yes "${select[@]}" ;;
     "current window (copy)")  capture window no yes -i "$(active_window)" ;;
     "full screen (copy)")     capture full no yes ;;
     "a selected area (delayed)")
         # maim selects first, then counts down with no grab held.
         countdown "Select the area, then open the picker"
-        capture selected yes yes -s -d "$delay" ;;
+        capture selected yes yes "${select[@]}" -d "$delay" ;;
     "current window (delayed)")
         countdown "Open the picker now"
         sleep "$delay"
