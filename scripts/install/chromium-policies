@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Managed policies for Chromium: no site notifications, no third-party
+# cookies, no telemetry or promotions, and uBlock Origin Lite.
+#
+#   scripts/install/chromium-policies            install (sudo)
+#   scripts/install/chromium-policies --print    show the policy JSON
+#   scripts/install/chromium-policies --remove   uninstall (sudo)
+#
+# The snap reads /etc/chromium-browser/policies, distro packages read
+# /etc/chromium/policies. Verify at chrome://policy.
+#
+# To let another site notify, add it to NotificationsAllowedForUrls.
+# If a login breaks without third-party cookies, add the site that sets the
+# cookie to a CookiesAllowedForUrls list. Re-run this script after either edit.
+set -euo pipefail
+
+NAME=hardening.json
+if [ -d /snap/chromium ]; then
+  DIR=/etc/chromium-browser/policies/managed
+else
+  DIR=/etc/chromium/policies/managed
+fi
+
+policies() {
+  cat <<'JSON'
+{
+  "DefaultNotificationsSetting": 2,
+  "NotificationsAllowedForUrls": [
+    "https://calendar.google.com",
+    "https://mail.google.com"
+  ],
+  "BackgroundModeEnabled": false,
+
+  "BlockThirdPartyCookies": true,
+  "ExtensionSettings": {
+    "ddkjiahejlhfcafbddmgiahcphecmpfh": {
+      "installation_mode": "normal_installed",
+      "update_url": "https://clients2.google.com/service/update2/crx"
+    }
+  },
+
+  "MetricsReportingEnabled": false,
+  "DomainReliabilityAllowed": false,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false,
+  "SearchSuggestEnabled": false,
+  "SpellCheckServiceEnabled": false,
+  "AlternateErrorPagesEnabled": false,
+  "NetworkPredictionOptions": 2,
+
+  "PromotionsEnabled": false,
+  "ShoppingListEnabled": false,
+  "BuiltInAIAPIsEnabled": false
+}
+JSON
+}
+
+case "${1:-install}" in
+  --print) policies ;;
+  --remove)
+    sudo rm -f "$DIR/$NAME"
+    echo "removed $DIR/$NAME" ;;
+  install)
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp"' EXIT
+    policies >"$tmp"
+    sudo install -D -m 644 "$tmp" "$DIR/$NAME"
+    echo "installed $DIR/$NAME"
+    echo "Restart Chromium, then check chrome://policy" ;;
+  *)
+    echo "usage: ${0##*/} [--print|--remove]" >&2
+    exit 2 ;;
+esac
