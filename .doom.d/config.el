@@ -1193,6 +1193,9 @@
         :desc "Olympus grid" "o" #'hive-olympus
         :desc "Olympus dashboard" "O" #'hive-mcp-olympus-dashboard)))
 
+(with-eval-after-load 'flow
+  (flow-setup-function-keys))
+
 ;; Root of the compiled cljel output — mirrors hive-emacs loading pattern.
 (defvar hive-hagent-root (or (getenv "HIVE_HAGENT_DIR")
                              (expand-file-name "hive-emacs-hagent" hive-dir))

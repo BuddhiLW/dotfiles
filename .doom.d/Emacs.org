@@ -2103,6 +2103,18 @@ Integration between hive-mcp memory/swarm and Emacs AI ecosystem.
         :desc "Olympus dashboard" "O" #'hive-mcp-olympus-dashboard)))
 #+end_src
 
+*** Carto Flow
+The =hive.carto-flow.emacs= addon (=~/PP/hive/hive-carto-flow-emacs=, on the
+hive-mcp boot classpath via =local.deps.edn=) installs =flow.el= into this
+Emacs at runtime, so nothing goes on the =load-path= here. Only opt in to the
+function keys: F7 = Carto Flow (file edits), F8 = Tool Flow (agentic loop),
+bound globally only where still free.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'flow
+  (flow-setup-function-keys))
+#+end_src
+
 ** hive-emacs-hagent
 Headed-agent chat backends (openclaude, claude agent CLI) written in cljel.
 Sessions register into =hive-mcp-swarm--slaves= so they appear in the Olympus
