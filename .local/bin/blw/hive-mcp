@@ -214,9 +214,11 @@ export JAVA_OPTS
 # immediately on :$ANSATZ_MATHLIB_PORT; the store index build runs in a future.
 # Survives the exec below (separate process) and persists across hive-mcp
 # restarts (port-reuse guard re-uses a live one, re-boots a dead one).
-# Disable: HIVE_ANSATZ_MATHLIB=0. Floor: ANSATZ_MATHLIB_MIN_FREE_MB (default 12 GB).
+# OFF by default since 2026-11-11: it sat idle holding ~2.7 GB (swapped out) on
+# a host whose swap was full. Enable: HIVE_ANSATZ_MATHLIB=1.
+# Floor: ANSATZ_MATHLIB_MIN_FREE_MB (default 12 GB).
 ANSATZ_MATHLIB_PORT="${ANSATZ_MATHLIB_PORT:-7899}"; export ANSATZ_MATHLIB_PORT
-if [ "${HIVE_ANSATZ_MATHLIB:-1}" = "1" ] \
+if [ "${HIVE_ANSATZ_MATHLIB:-0}" = "1" ] \
    && [ -d "$HOME/.local/share/ansatz/stores/mathlib" ] \
    && [ -d "$HOME/PP/hive/clones-ref/ansatz/classes" ] \
    && ! ss -tln 2>/dev/null | grep -q ":${ANSATZ_MATHLIB_PORT} "; then
@@ -252,15 +254,37 @@ fi
 # so it lives here, not in the shared deps.edn. -J flags land after the
 # alias :jvm-opts in the java command line and the JVM honours the LAST -Xmx.
 # 2026-09-30: at -Xmx16g G1 committed 15.8 GB and ignored SoftMaxHeapSize, so
-# RSS reached 19.3 GB with swap full. 10g leaves headroom over the ~9 GB live set.
-HIVE_MCP_XMX="${HIVE_MCP_XMX:-10g}"
-HIVE_MCP_SOFT_MAX_HEAP="${HIVE_MCP_SOFT_MAX_HEAP:-8g}"
+# RSS reached 19.3 GB with swap full. 10g left headroom over the ~9 GB live set.
+# 2026-12-04: at -Xmx10g the heap hit 94% post-GC with 9 in-process lings and
+# the JVM exited on OutOfMemoryError while the host had 25 GB available.
+HIVE_MCP_XMX="${HIVE_MCP_XMX:-16g}"
+HIVE_MCP_SOFT_MAX_HEAP="${HIVE_MCP_SOFT_MAX_HEAP:-12g}"
 HIVE_MCP_XMS="${HIVE_MCP_XMS:-2g}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}"
+
+# --- Resident size: keep the committed heap near the live set ---
+# 2026-12-04 (JDK 27, G1): the heap after collection was 3.5 GB while G1 had
+# 16.0 GB committed (resident 22.0 GB), because the young generation may take
+# 60% of -Xmx (MaxNewSize 10.3 GB by ergonomics) and G1 only gives regions
+# back at a full collection: one forced full collection cut committed to
+# 6.3 GB and resident to 14.5 GB. Capping the young generation bounds what G1
+# touches. Cost: more frequent young collections. HIVE_MCP_MAX_NEW=0 removes
+# the cap.
+# The same sample showed 85% of that 3.5 GB to be Datahike index nodes held
+# through soft references (31 M Datoms). The alias keeps an untouched soft
+# reference for 50 ms per free MB, about 10 minutes at 12 GB free; 10 ms per
+# MB drops cold nodes after about 2 minutes and keeps hot ones.
+HIVE_MCP_MAX_NEW="${HIVE_MCP_MAX_NEW:-3g}"
+HIVE_MCP_SOFT_REF_MS_PER_MB="${HIVE_MCP_SOFT_REF_MS_PER_MB:-10}"
+RESIDENT_OPTS=(-J-XX:SoftRefLRUPolicyMSPerMB="$HIVE_MCP_SOFT_REF_MS_PER_MB")
+if [ "$HIVE_MCP_MAX_NEW" != "0" ]; then
+  RESIDENT_OPTS+=(-J-XX:MaxNewSize="$HIVE_MCP_MAX_NEW")
+fi
 
 # shellcheck disable=SC2206  # EXCLUDE is an optional command prefix, empty by default
 CMD=($EXCLUDE clj -J-Xmx"$HIVE_MCP_XMX" -J-Xms"$HIVE_MCP_XMS"
      -J-XX:SoftMaxHeapSize="$HIVE_MCP_SOFT_MAX_HEAP"
+     "${RESIDENT_OPTS[@]}"
      -Sdeps "$DEPS" -M:dev:nrepl)
 
 # --- Supervision: restart the JVM after an OOM kill ---
