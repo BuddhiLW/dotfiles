@@ -1,0 +1,135 @@
+#!/usr/bin/bash
+# jolt (Clojure on Chez Scheme) plus the Chez kernel files that
+# `jolt build` and `jolt build --library` link against.
+#
+# A plain jolt install runs code but cannot build: `jolt build` needs the Chez
+# kernel (scheme.h, libkernel.a, boot files) of the exact Chez version and
+# machine type the jolt binary was made with, found at JOLT_CHEZ_CSV. This
+# script builds that Chez from source once, under $XDG_DATA_HOME/chez/<ver>,
+# and exports JOLT_CHEZ_CSV from the shell profile.
+#
+#   ./jolt              # install jolt if missing, build the Chez kernel if missing
+#   UPGRADE=1 ./jolt    # also upgrade jolt (then rebuild Chez if its version moved)
+#   NO_PROFILE=1 ./jolt # leave the shell profile alone, print the export instead
+#
+# Build deps (Debian/Ubuntu): build-essential git libuuid1 uuid-dev zlib1g-dev
+set -euo pipefail
+
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+PROFILE="${XDG_CONFIG_HOME:-$HOME/.config}/shell/profile"
+BIN="$HOME/.local/bin"
+
+# 1. jolt itself: Homebrew when present (its tap ships the prebuilt), else the
+#    upstream install script into ~/.local/bin.
+if ! command -v jolt >/dev/null 2>&1; then
+  if command -v brew >/dev/null 2>&1; then
+    brew install jolt-lang/jolt/jolt
+  else
+    mkdir -p "$BIN"
+    curl -fsSL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --dir "$BIN"
+    export PATH="$PATH:$BIN"
+  fi
+elif [ -n "${UPGRADE:-}" ]; then
+  if command -v brew >/dev/null 2>&1 && brew list jolt >/dev/null 2>&1; then
+    brew upgrade jolt-lang/jolt/jolt || true
+  else
+    curl -fsSL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --dir "$(dirname "$(command -v jolt)")"
+  fi
+fi
+
+JOLT="$(readlink -f "$(command -v jolt)")"
+jolt --version
+
+# 2. Which Chez the binary was built with: its embedded scheme.h names it,
+#    e.g. "scheme.h for Chez Scheme Version 10.4.1 (ta6le)".
+banner="$(strings -n 20 "$JOLT" | grep -m1 -oE 'Chez Scheme Version [0-9.]+ \([a-z0-9]+\)' || true)"
+if [ -z "$banner" ]; then
+  echo "could not read the Chez version out of $JOLT" >&2
+  exit 1
+fi
+VER="$(sed -E 's/.*Version ([0-9.]+) .*/\1/' <<<"$banner")"
+MACHINE="$(sed -E 's/.*\(([a-z0-9]+)\)/\1/' <<<"$banner")"
+PREFIX="$DATA/chez/$VER"
+CSV="$PREFIX/lib/csv$VER/$MACHINE"
+echo "jolt wants Chez $VER ($MACHINE) at $CSV"
+
+# 3. The Chez kernel, built once per version.
+if [ -f "$CSV/scheme.h" ] && { [ -f "$CSV/libkernel.a" ] || [ -f "$CSV/kernel.o" ]; }; then
+  echo "Chez $VER kernel already present"
+else
+  SRC="${XDG_CACHE_HOME:-$HOME/.cache}/chez-src/$VER"
+  rm -rf "$SRC"
+  mkdir -p "$(dirname "$SRC")"
+  git clone --depth 1 --branch "v$VER" https://github.com/cisco/ChezScheme "$SRC"
+  (
+    cd "$SRC"
+    # --threads: jolt binaries are threaded (ta6le, not a6le).
+    # -fPIC: `jolt build --library` links the kernel into a shared object.
+    ./configure --threads --machine="$MACHINE" --installprefix="$PREFIX" \
+                --disable-x11 --disable-curses CFLAGS="-O2 -fPIC"
+    make -j"$(nproc)"
+    make install
+  )
+  rm -rf "$SRC"
+fi
+
+for f in scheme.h petite.boot scheme.boot; do
+  [ -f "$CSV/$f" ] || { echo "missing $CSV/$f after the Chez build" >&2; exit 1; }
+done
+
+# `jolt build` runs `chez --script ...`; Chez installs its binary as `scheme`.
+# A wrapper, not a symlink: Chez names its boot file after argv[0], so a
+# `chez` symlink would look for chez.boot.
+mkdir -p "$BIN"
+rm -f "$BIN/chez"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$PREFIX/bin/scheme" > "$BIN/chez"
+chmod +x "$BIN/chez"
+export PATH="$PATH:$BIN"
+
+# 4. Point jolt at it.
+export JOLT_CHEZ_CSV="$CSV"
+line="export JOLT_CHEZ_CSV=\"\$XDG_DATA_HOME/chez/$VER/lib/csv$VER/$MACHINE\""
+if [ -n "${NO_PROFILE:-}" ] || [ ! -f "$PROFILE" ]; then
+  echo "add to your shell profile: $line"
+elif grep -q '^export JOLT_CHEZ_CSV=' "$PROFILE"; then
+  sed -i "s|^export JOLT_CHEZ_CSV=.*|$line|" "$PROFILE"
+  echo "updated JOLT_CHEZ_CSV in $PROFILE"
+else
+  printf '\n# jolt build: Chez kernel files (scripts/install/jolt)\n%s\n' "$line" >> "$PROFILE"
+  echo "added JOLT_CHEZ_CSV to $PROFILE"
+fi
+
+# 5. Prove it: build a two-export shared library and call it from C.
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/src/smoke"
+cat > "$T/deps.edn" <<'EOF'
+{:paths ["src"]}
+EOF
+cat > "$T/src/smoke/core.clj" <<'EOF'
+(ns smoke.core (:require [jolt.ffi :as ffi]))
+(defn add [x y] (+ x y))
+(ffi/export! "add" add [:int :int] :int)
+EOF
+cat > "$T/main.c" <<'EOF'
+#include <dlfcn.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+  void *h = dlopen(argv[1], RTLD_NOW);
+  if (!h) { fprintf(stderr, "%s\n", dlerror()); return 1; }
+  int (*init)(int, char **) = (int (*)(int, char **))dlsym(h, "jolt_library_init");
+  void *(*lookup)(const char *) = (void *(*)(const char *))dlsym(h, "jolt_lookup");
+  if (!init || !lookup) { fprintf(stderr, "no jolt entry points\n"); return 1; }
+  if (init(0, NULL) != 0) { fprintf(stderr, "jolt_library_init failed\n"); return 1; }
+  int (*add)(int, int) = (int (*)(int, int))lookup("add");
+  printf("add(2, 40) = %d\n", add(2, 40));
+  return add(2, 40) == 42 ? 0 : 1;
+}
+EOF
+(
+  cd "$T"
+  jolt build --library -m smoke.core -o libsmoke
+  cc -o smoke main.c -ldl
+  ./smoke "$T/$(ls libsmoke.* | head -1)"
+)
+echo "jolt build --library works"

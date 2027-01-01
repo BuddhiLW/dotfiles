@@ -68,3 +68,6 @@ export _JAVA_AWT_WM_NONREPARENTING=1 # Fix for Java applications in dwm
 
 # Switch escape and caps if tty and no passwd required:
 sudo -n loadkeys ${XDG_DATA_HOME:-$HOME/.local/share}/larbs/ttymaps.kmap 2>/dev/null
+
+# jolt build: Chez kernel files (scripts/install/jolt)
+export JOLT_CHEZ_CSV="$XDG_DATA_HOME/chez/10.4.1/lib/csv10.4.1/ta6le"
