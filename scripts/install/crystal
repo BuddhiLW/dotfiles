@@ -1,0 +1,95 @@
+#!/usr/bin/bash
+# Install a pinned Crystal toolchain from GitHub releases into ~/.local.
+#
+#   ./crystal            # installs the default version below
+#   ./crystal 1.21.0     # installs a specific version
+#
+# Versioned installs live side by side under ~/.local/share/crystal/<version>;
+# ~/.local/bin/{crystal,shards} are symlinks, so switching versions is one
+# re-run. No sudo.
+#
+# The "bundled" tarball is used: it carries the static libraries a build links
+# against (libgc, pcre2, ...), so no -dev packages are needed for those. A C
+# compiler (cc) is still required, because Crystal links through it.
+
+set -euo pipefail
+
+VERSION="${1:-1.22.3}"
+PREFIX="$HOME/.local"
+SHARE="$PREFIX/share/crystal"
+BIN="$PREFIX/bin"
+
+[ "$(uname -s)" = Linux ] || { echo "unsupported OS: $(uname -s)" >&2; exit 1; }
+case "$(uname -m)" in
+  x86_64|amd64)  ARCH=x86_64 ;;
+  aarch64|arm64) ARCH=aarch64 ;;
+  *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
+esac
+
+command -v cc >/dev/null 2>&1 ||
+  echo "WARN: no C compiler (cc) found -- 'crystal build' needs one to link" >&2
+
+DEST="$SHARE/$VERSION"
+if [ -x "$DEST/bin/crystal" ]; then
+  echo "Crystal $VERSION already installed at $DEST"
+else
+  # --- resolve the tarball + checksum from the release itself ---------------
+  RELEASE="$(curl -fsSL "https://api.github.com/repos/crystal-lang/crystal/releases/tags/$VERSION")" ||
+    { echo "no such Crystal release: $VERSION" >&2; exit 1; }
+
+  ASSET="$(python3 -c '
+import json, re, sys
+version, arch = sys.argv[1:]
+pattern = re.compile(r"crystal-%s-\d+-linux-%s-bundled\.tar\.gz" % (re.escape(version), arch))
+for a in json.load(sys.stdin)["assets"]:
+    if pattern.fullmatch(a["name"]):
+        digest = a.get("digest") or ""
+        if not digest.startswith("sha256:"):
+            sys.exit("no sha256 published for %s" % a["name"])
+        print(a["browser_download_url"], digest[len("sha256:"):])
+        break
+else:
+    sys.exit("Crystal %s has no bundled linux-%s build" % (version, arch))
+' "$VERSION" "$ARCH" <<<"$RELEASE")"
+  read -r URL SHA <<<"$ASSET"
+
+  mkdir -p "$SHARE"
+  TMP="$(mktemp -d "$SHARE/.install.XXXXXX")"
+  trap 'rm -rf "$TMP"' EXIT
+
+  echo "downloading $URL"
+  curl -fL --progress-bar -o "$TMP/crystal.tar.gz" "$URL"
+
+  echo "verifying sha256"
+  echo "$SHA  $TMP/crystal.tar.gz" | sha256sum -c -
+
+  echo "extracting to $DEST"
+  # Entries are spelled "./crystal-<version>/...", so --strip-components=1 would
+  # only drop the dot. Extract as is and move the one top-level directory.
+  mkdir "$TMP/root"
+  tar -xzf "$TMP/crystal.tar.gz" -C "$TMP/root"
+  TOP=("$TMP"/root/*)
+  if [ "${#TOP[@]}" -ne 1 ] || [ ! -x "${TOP[0]}/bin/crystal" ]; then
+    echo "unexpected tarball layout" >&2
+    exit 1
+  fi
+  rm -rf "$DEST"
+  mv "${TOP[0]}" "$DEST"
+fi
+
+# --- link it onto PATH ------------------------------------------------------
+mkdir -p "$BIN"
+for tool in crystal shards; do
+  ln -sfn "$DEST/bin/$tool" "$BIN/$tool"
+done
+
+echo
+"$BIN/crystal" --version
+"$BIN/shards" --version
+echo "installed: $DEST"
+echo "linked:    $BIN/crystal, $BIN/shards"
+
+case ":$PATH:" in
+  *":$BIN:"*) ;;
+  *) echo "NOTE: $BIN is not on your PATH -- add it to your shell rc." ;;
+esac

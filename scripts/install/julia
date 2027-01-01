@@ -1,0 +1,25 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+if command -v julia >/dev/null 2>&1; then
+  julia --version
+  exit 0
+fi
+
+if [ -x "$HOME/.juliaup/bin/julia" ]; then
+  "$HOME/.juliaup/bin/julia" --version
+  echo 'Julia is installed; add ~/.juliaup/bin to PATH'
+  exit 0
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+  echo 'Julia installer requires curl' >&2
+  exit 1
+fi
+
+installer="$(mktemp)"
+trap 'rm -f "$installer"' EXIT
+curl -fsSL https://install.julialang.org -o "$installer"
+sh "$installer" --yes
+
+"$HOME/.juliaup/bin/julia" --version

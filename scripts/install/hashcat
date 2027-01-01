@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# hashcat portable (official Linux binary bundle) into ~/.local/opt/hashcat,
+# launcher symlink in ~/.local/bin. No sudo needed; OpenCL NVIDIA ICD already
+# present on this machine (/etc/OpenCL/vendors/nvidia.icd + CUDA driver).
+#
+# Targets: mysql-sha1 -m 300, bcrypt -m 3200, md5crypt -m 500,
+#          sha512-crypt -m 1800, raw-sha1 -m 100 (4070 handles all trivially).
+set -euo pipefail
+
+BIN_DIR="$HOME/.local/bin"
+OPT_DIR="$HOME/.local/opt"
+VER="${HASHCAT_VERSION:-8.0.0}"
+
+mkdir -p "$BIN_DIR" "$OPT_DIR"
+
+ARCHIVE="$OPT_DIR/hashcat-${VER}.7z"
+URL="https://github.com/hashcat/hashcat/releases/download/v${VER}/hashcat-${VER}.7z"
+
+# 0. Preconditions
+[[ -x "$(command -v 7z || true)" ]] || {
+	echo "7z missing: sudo apt install p7zip-full (one-time)" >&2
+	exit 1
+}
+[[ -x "$(command -v nvidia-smi || true)" ]] ||
+	echo "WARN: nvidia-smi not found — GPU OpenCL runtime may be absent" >&2
+
+# 1. Download (skip if cached)
+if [[ ! -f "$ARCHIVE" ]]; then
+	echo "-> downloading hashcat $VER"
+	wget -q --show-progress -O "$ARCHIVE" "$URL"
+else
+	echo "-> cached: $ARCHIVE"
+fi
+
+# 2. Extract + pin
+TARGET="$OPT_DIR/hashcat-${VER}"
+if [[ ! -x "$TARGET/hashcat.bin" ]]; then
+	rm -rf "$TARGET.tmp"
+	7z x -y -o"$TARGET.tmp" "$ARCHIVE" >/dev/null
+	rm -rf "$TARGET"
+	mv "$TARGET.tmp/hashcat-$VER" "$TARGET"
+	chmod +x "$TARGET/hashcat.bin"
+fi
+
+# 3. Launcher (stable name, survives version bumps) — prepend CUDA 13.5 bin so
+#    ptxas resolves to a toolchain matching the bundled kernel bytecode.
+LNK="$BIN_DIR/hashcat"
+cat >"$LNK" <<EOF
+#!/usr/bin/env bash
+[ -x /usr/local/cuda-13.5/bin/ptxas ] && PATH="/usr/local/cuda-13.5/bin:\$PATH"
+exec "$TARGET/hashcat.bin" "\$@"
+EOF
+chmod +x "$LNK"
+
+# 4. Sanity: GPU visible, OpenCL platform detected
+if "$LNK" -I 2>/dev/null | grep -qiE "Platform #.*(NVIDIA|CUDA)"; then
+	echo "-> NVIDIA OpenCL platform: OK"
+elif "$LNK" -I >/dev/null 2>&1; then
+	echo "-> hashcat runs; no NVIDIA platform found — CPU-only OpenCL"
+else
+	echo "ERROR: hashcat -I failed (runtime problem)" >&2
+	exit 1
+fi
+
+echo "-> installed: $LNK -> $TARGET/hashcat.bin"
+"$LNK" --version
+echo "usage examples:"
+echo "  hashcat -m 300  -a 0 mysql.lst rockyou.txt   # mysql-sha1"
+echo "  hashcat -m 3200 -a 0 glpi.lst  rockyou.txt   # bcrypt"
+echo "  hashcat -m 1800 -a 0 shadow.lst rockyou.txt  # sha512-crypt"

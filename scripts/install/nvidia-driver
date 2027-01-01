@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# NVIDIA driver upgrade from NVIDIA's official CUDA apt repo (bleeding edge),
+# bypassing the Ubuntu-track ceiling (currently 615 = CUDA 13.4) when a newer
+# CUDA UMD is needed — e.g. hashcat kernels emitted as PTX ISA 9.5 require
+# driver >= 615.75 / CUDA 13.5 (UMD), while Ubuntu resolute freezes at
+# 615.71.09.
+#
+# Uses the CUDA repo's `cuda-drivers-*` packages (driver series matching the
+# toolkit minor), pulled from the same keyring scripts/install/cuda set up.
+#
+#   scripts/install/nvidia-driver            latest driver from cuda repo
+#   DRIVER_SERIES=580 scripts/install/nvidia-driver   pin a series
+#   scripts/install/nvidia-driver --check    show, don't install
+#
+# Requires sudo (apt). Reboot (or reload nvidia modules) after install.
+# Wayland/X session must be logged out; run from a TTY for a clean swap.
+set -euo pipefail
+
+REPO="ubuntu$(. /etc/os-release; echo "${VERSION_ID//./}")"
+SERIES="${DRIVER_SERIES:-620}"    # CUDA 13.5 ships driver 620.x
+ACTION="${1:-install}"
+
+# Locate cuda keyring (installed by scripts/install/cuda)
+LIST=/etc/apt/sources.list.d/cuda-${REPO}-x86_64.list
+if [[ ! -f "$LIST" ]]; then
+  echo "cuda repo list missing ($LIST). Run scripts/install/cuda first." >&2
+  exit 1
+fi
+
+if [[ "$ACTION" == "--check" ]]; then
+  echo "== current driver: $(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null || none)"
+  echo "== cuda-repo candidates (series $SERIES):"
+  sudo apt-get update -qq
+  apt-cache madison "cuda-drivers-${SERIES}" | head -3
+  apt-cache policy "libnvidia-compute-${SERIES}" | sed -n '2,4p'
+  exit 0
+fi
+
+sudo apt-get update -qq
+
+# Prefer series package; fall back to meta if series vanished.
+PKG="cuda-drivers-${SERIES}"
+apt-cache show "$PKG" >/dev/null 2>&1 || PKG="cuda-drivers"
+
+echo "-> installing $PKG (from $(apt-cache policy "$PKG" | sed -n '3p'))"
+sudo apt-get install -y "$PKG" "nvidia-dkms-${SERIES}-open"
+
+echo
+echo "-> installed:"
+dkms status | grep -i nvidia || true
+nvidia-smi --query-gpu=driver_version,name --format=csv,noheader || \
+	echo "reload required: sudo reboot (or unload X, rmmod/modprobe)"

@@ -1,17 +1,52 @@
 #!/usr/bin/bash
+set -euo pipefail
 
-# update indices
-sudo apt update -qq
+if command -v R >/dev/null 2>&1; then
+  R --version | head -n 1
+  exit 0
+fi
 
-# install two helper packages we need
-sudo apt install --no-install-recommends software-properties-common dirmngr
+if ! command -v apt-get >/dev/null 2>&1; then
+  echo 'R installer requires Ubuntu and apt-get' >&2
+  exit 1
+fi
 
-# add the signing key (by Michael Rutter) for these repos
-# To verify key, run gpg --show-keys /etc/apt/trusted.gpg.d/cran_ubuntu_key.asc
-# Fingerprint: E298A3A825C0D65DFD57CBB651716619E084DAB9
-wget -qO- https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc | sudo tee -a /etc/apt/trusted.gpg.d/cran_ubuntu_key.asc
+# shellcheck source=/etc/os-release
+. /etc/os-release
+if [ "${ID:-}" != ubuntu ]; then
+  echo 'R installer requires Ubuntu' >&2
+  exit 1
+fi
 
-# add the R 4.0 repo from CRAN -- adjust 'focal' to 'groovy' or 'bionic' as needed
-sudo add-apt-repository "deb https://cloud.r-project.org/bin/linux/ubuntu $(lsb_release -cs)-cran40/"
+codename="${VERSION_CODENAME:-}"
+if [ -z "$codename" ]; then
+  echo 'Could not determine Ubuntu codename' >&2
+  exit 1
+fi
 
-sudo apt install --no-install-recommends r-base
+echo 'Installing R prerequisites (sudo required)'
+sudo apt-get update
+sudo apt-get install --no-install-recommends curl gnupg
+
+key_file="$(mktemp)"
+trap 'rm -f "$key_file"' EXIT
+curl -fsSL https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc -o "$key_file"
+
+fingerprint="$(gpg --show-keys --with-colons "$key_file" | awk -F: '$1 == "fpr" { print $10; exit }')"
+if [ "$fingerprint" != E298A3A825C0D65DFD57CBB651716619E084DAB9 ]; then
+  echo 'Unexpected CRAN signing key' >&2
+  exit 1
+fi
+
+echo 'Installing R from CRAN (sudo required)'
+sudo install -m 0644 "$key_file" /etc/apt/trusted.gpg.d/cran_ubuntu_key.asc
+
+if ! grep -RqE 'cloud\.r-project\.org/bin/linux/ubuntu.*-cran40/' \
+  /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null; then
+  printf 'deb https://cloud.r-project.org/bin/linux/ubuntu %s-cran40/\n' "$codename" |
+    sudo tee /etc/apt/sources.list.d/cran-r.list >/dev/null
+fi
+
+sudo apt-get update
+sudo apt-get install --no-install-recommends r-base
+R --version | head -n 1
