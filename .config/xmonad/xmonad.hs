@@ -865,7 +865,7 @@ myXmobarPP = filterOutWsPP [scratchpadWorkspaceTag] $ xmobarPP
           -- Hidden workspaces (no windows)
         , ppHiddenNoWindows = xmobarColor color05 ""  . clickable
           -- Title of active window
-        , ppTitle = xmobarColor color16 "" . shorten 38
+        , ppTitle = xmobarColor color16 "" . shorten 24
           -- Separator character
         , ppSep =  "<fc=" ++ color09 ++ "> <fn=1>|</fn> </fc>"
           -- Urgent workspace
