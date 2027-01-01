@@ -26,14 +26,19 @@ export QT_XCB_GL_INTEGRATION=xcb_glx
 # !! Contents within this block are managed by juliaup !!
 
 case ":$PATH:" in
-    *:$HOME/.juliaup/bin:*)
+    *:"${HOME}/.juliaup/bin":*)
         ;;
 
     *)
-        export PATH=$HOME/.juliaup/bin${PATH:+:${PATH}}
+        export PATH="${HOME}/.juliaup/bin"${PATH:+:${PATH}}
         ;;
 esac
 
 # <<< juliaup initialize <<<
 
 export PATH="$HOME/.elan/bin:$PATH"
+
+
+# Added by Antigravity CLI installer
+export PATH="/home/klein/.local/bin:$PATH"
+
